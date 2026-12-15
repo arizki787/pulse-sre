@@ -1,0 +1,38 @@
+groups:
+  - name: pulse_sre_slos
+    rules:
+      - alert: ServiceDown
+        expr: up{job="pulse-sre-app"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pulse SRE service is unreachable"
+          description: "Prometheus cannot scrape pulse-sre-app for more than 15s."
+
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{job="pulse-sre-app",status=~"5.."}[1m]))
+            /
+            clamp_min(sum(rate(http_requests_total{job="pulse-sre-app"}[1m])), 1)
+          ) > 0.01
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx error rate exceeds 1% SLO"
+          description: "HTTP 5xx error ratio breached 1% over the last 1 minute."
+
+      - alert: HighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(http_request_duration_seconds_bucket{job="pulse-sre-app"}[1m])) by (le)
+          ) > 0.3
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 latency exceeds 300ms SLO"
+          description: "95th percentile latency exceeded 300ms for 30 seconds."
