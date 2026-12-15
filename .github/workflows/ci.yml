@@ -23,7 +23,7 @@ jobs:
         working-directory: app
         run: |
           pip install -r requirements.txt
-          pytest -v
+          python -m pytest -v
 
       - name: Lint deployment script with shellcheck
         run: shellcheck scripts/deploy_check.sh
