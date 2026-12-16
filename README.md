@@ -23,9 +23,40 @@ flowchart LR
   SH["deploy_check.sh"] -->|validates & rolls back| APP
 ```
 
-## Dashboard Preview
+## Observability Stack & Dashboard Preview
 
-![Pulse SRE Grafana Golden Signals Dashboard](docs/grafana-dashboard.png)
+### Before Chaos (Healthy Baseline)
+
+**Grafana — Golden Signals & SLOs (`0%` 5xx, `p95` ~`10ms–22ms`):**
+![Grafana Healthy Baseline](docs/grafana-healthy.png)
+
+**Prometheus — SLO Alert Rules (`Inactive (3)`, `Pending (0)`, `Firing (0)`):**
+![Prometheus Healthy Alerts](docs/prometheus-healthy.png)
+
+### During Chaos (SLO Breach & Firing Alerts)
+
+**Grafana — Golden Signals & SLOs (`5xx ratio` ~`15%–18%`, `p95` ~`485ms`):**
+![Grafana Chaos SLO Breach](docs/grafana-chaos.png)
+
+**Prometheus — SLO Alert Rules (`HighErrorRate` & `HighP95Latency` `FIRING`):**
+![Prometheus Firing Alerts](docs/prometheus-chaos.png)
+
+### What's Monitored
+- **Grafana (`monitoring/grafana/dashboards/sre-golden-signals.json`):** 5 auto-provisioned panels — **Service Availability (`up`)**, **Readiness State (`app_ready_state`)**, **Request Rate (RPS)** by HTTP status, **5xx Error Ratio (SLO < 1%)**, and **p95 Latency (SLO < 300ms)**.
+- **Prometheus (`monitoring/prometheus/prometheus.yml` & `alert_rules.yml`):** Scrapes `app:8000/metrics` every 5s and evaluates 3 SLO alert rules (`ServiceDown`, `HighErrorRate`, `HighP95Latency`). Inspect live scrape health at `http://localhost:9090/targets` and alert states at `http://localhost:9090/alerts`.
+
+## Before vs. During Chaos — Verified Comparison
+
+Both runs executed the exact same `loadtest/k6_smoke_and_load.js` workload (`60s` ramp up to `25` max VUs):
+
+| Metric / Check | Before Chaos (Healthy Baseline) | During Chaos (`error_rate=0.25`, `extra_latency_ms=400`) |
+|---|---|---|
+| **k6 Iterations / Requests** | `3,562` iterations / `7,124` requests | `1,274` iterations / `2,216` requests |
+| **Throughput (RPS)** | `123.46 req/s` | `38.60 req/s` |
+| **HTTP Request Failed (SLO `< 1%`)** | `0.00%` (`0 / 7,124` — **PASS**) | `14.98%` (`332 / 2,216` — **FAIL**) |
+| **p95 Latency (SLO `< 300ms`)** | `21.67ms` (**PASS**) | `412.80ms` (**FAIL**) |
+| **k6 Thresholds** | **PASSED** (`exit code 0`) | **CROSSED** (`exit code 1`) |
+| **Prometheus Alerts** | `inactive (3)`, `pending (0)`, `firing (0)` | `firing (2)` — `HighErrorRate` & `HighP95Latency` **FIRING** |
 
 ## Service Level Objectives (SLOs)
 | Indicator (SLI) | Target (SLO) | Prometheus Alert Rule |
@@ -34,14 +65,6 @@ flowchart LR
 | HTTP 5xx Error Ratio | `< 1.0%` | `HighErrorRate` (`> 0.01` over 1m for 30s) |
 | p95 Request Latency | `< 300ms` | `HighP95Latency` (`> 0.3s` over 1m for 30s) |
 
-## Verified Load Test & Chaos Drill Results
-
-| Test / Drill | Configuration | Observed Result | SLO Status |
-|---|---|---|---|
-| **k6 Load Test** | 25 max VUs, 60s ramp (`3,663` iterations) | `7,326` requests (`124.81 req/s`), `p95 = 11.56ms`, `0.00%` failed | **PASSED** (`p95 < 300ms`, `rate < 1%`) |
-| **Chaos Fault Injection** | `error_rate=0.25`, `extra_latency_ms=400` (`40` reqs) | `29` succeeded, `11` failed (`27.5%` 5xx); `HighErrorRate` & `HighP95Latency` triggered | **ALERTED** (`pending` in Prometheus) |
-| **Recovery Check** | Reset `/admin/chaos` to healthy defaults | `/readyz` returned `HTTP 200` | **RECOVERED** |
-
 ## Quick Start
 
 1. **Start the full stack:**
@@ -49,22 +72,46 @@ flowchart LR
    docker compose up -d --build
    ```
    - App API & Swagger: `http://localhost:8000/docs`
-   - Prometheus & Alerts: `http://localhost:9090/alerts`
+   - Prometheus Targets & Alerts: `http://localhost:9090/targets` and `http://localhost:9090/alerts`
    - Grafana (`admin` / `admin`): `http://localhost:3000` (auto-provisioned under **SRE → Pulse SRE — Golden Signals & SLOs**)
 
 2. **Run the k6 load test (verifies SLO thresholds):**
+
+   **Linux / macOS:**
    ```bash
    docker run --rm --network host -i grafana/k6 run - < loadtest/k6_smoke_and_load.js
    ```
-   *(On Windows Docker Desktop, pass `-e BASE_URL=http://host.docker.internal:8000` instead of `--network host`.)*
+
+   **Windows (PowerShell):**
+   ```powershell
+   docker run --rm -e BASE_URL=http://host.docker.internal:8000 -v "${PWD}\loadtest:/scripts" grafana/k6 run /scripts/k6_smoke_and_load.js
+   ```
 
 3. **Trigger a chaos drill (simulate an SLO breach):**
+
+   **Linux / macOS (bash):**
    ```bash
    curl -X POST http://localhost:8000/admin/chaos \
      -H "Content-Type: application/json" \
      -d '{"ready": true, "error_rate": 0.25, "extra_latency_ms": 400}'
    ```
-   Watch `HighErrorRate` and `HighP95Latency` trigger in Prometheus/Grafana, then follow [`RUNBOOK.md`](RUNBOOK.md) to remediate.
+
+   **Windows (PowerShell):**
+   ```powershell
+   Invoke-RestMethod -Method Post -Uri http://localhost:8000/admin/chaos -ContentType "application/json" -Body '{"ready": true, "error_rate": 0.25, "extra_latency_ms": 400}'
+   ```
+
+   Re-run the k6 load test from step 2 so sustained traffic (> 30s) drives `HighErrorRate` and `HighP95Latency` into **FIRING** in Prometheus/Grafana, then follow [`RUNBOOK.md`](RUNBOOK.md) to remediate.
+
+   **Reset chaos back to healthy:**
+   ```bash
+   curl -X POST http://localhost:8000/admin/chaos \
+     -H "Content-Type: application/json" \
+     -d '{"ready": true, "error_rate": 0.0, "extra_latency_ms": 0}'
+   ```
+   ```powershell
+   Invoke-RestMethod -Method Post -Uri http://localhost:8000/admin/chaos -ContentType "application/json" -Body '{"ready": true, "error_rate": 0.0, "extra_latency_ms": 0}'
+   ```
 
 4. **Run deployment validation & automated rollback check:**
    ```bash
